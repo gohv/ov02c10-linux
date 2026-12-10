@@ -1,0 +1,106 @@
+From: Georgi Hristov <16693399+gohv@users.noreply.github.com>
+Subject: [PATCH] media: i2c: ov02c10: Implement get_selection
+
+Add the V4L2 subdev .get_selection pad operation for pad 0, reporting
+V4L2_SEL_TGT_NATIVE_SIZE, V4L2_SEL_TGT_CROP_BOUNDS,
+V4L2_SEL_TGT_CROP_DEFAULT, and V4L2_SEL_TGT_CROP, and initialize and
+maintain the pad crop rectangle in the subdev active/try state.
+
+This allows userspace (such as libcamera) to query the sensor pixel
+array, active area, and analogue crop rectangles instead of failing
+VIDIOC_SUBDEV_G_SELECTION with ENOTTY and falling back to defaults.
+---
+--- a/drivers/media/i2c/ov02c10.c
++++ b/drivers/media/i2c/ov02c10.c
+@@ -59,6 +59,14 @@
+ #define OV02C10_REG_TEST_PATTERN		CCI_REG8(0x4503)
+ #define OV02C10_TEST_PATTERN_ENABLE		BIT(7)
+ 
++/* Pixel array geometry */
++#define OV02C10_NATIVE_WIDTH			1928
++#define OV02C10_NATIVE_HEIGHT			1092
++#define OV02C10_PIXEL_ARRAY_LEFT		0
++#define OV02C10_PIXEL_ARRAY_TOP			0
++#define OV02C10_PIXEL_ARRAY_WIDTH		1928
++#define OV02C10_PIXEL_ARRAY_HEIGHT		1092
++
+ struct ov02c10_mode {
+ 	/* Frame width in pixels */
+ 	u32 width;
+@@ -706,11 +714,18 @@
+ {
+ 	const struct ov02c10_mode *mode = &supported_modes[0];
+ 	struct ov02c10 *ov02c10 = to_ov02c10(sd);
++	struct v4l2_rect *crop;
+ 	s32 vblank_def, h_blank;
+ 
+ 	ov02c10_update_pad_format(mode, &fmt->format);
+ 	*v4l2_subdev_state_get_format(sd_state, fmt->pad) = fmt->format;
+ 
++	crop = v4l2_subdev_state_get_crop(sd_state, fmt->pad);
++	crop->left = OV02C10_PIXEL_ARRAY_LEFT;
++	crop->top = OV02C10_PIXEL_ARRAY_TOP;
++	crop->width = mode->width;
++	crop->height = mode->height;
++
+ 	if (fmt->which == V4L2_SUBDEV_FORMAT_TRY)
+ 		return 0;
+ 
+@@ -755,12 +770,49 @@
+ 	return 0;
+ }
+ 
++static int ov02c10_get_selection(struct v4l2_subdev *sd,
++				 struct v4l2_subdev_state *sd_state,
++				 struct v4l2_subdev_selection *sel)
++{
++	switch (sel->target) {
++	case V4L2_SEL_TGT_CROP:
++		sel->r = *v4l2_subdev_state_get_crop(sd_state, sel->pad);
++		return 0;
++
++	case V4L2_SEL_TGT_NATIVE_SIZE:
++		sel->r.left = 0;
++		sel->r.top = 0;
++		sel->r.width = OV02C10_NATIVE_WIDTH;
++		sel->r.height = OV02C10_NATIVE_HEIGHT;
++		return 0;
++
++	case V4L2_SEL_TGT_CROP_DEFAULT:
++	case V4L2_SEL_TGT_CROP_BOUNDS:
++		sel->r.left = OV02C10_PIXEL_ARRAY_LEFT;
++		sel->r.top = OV02C10_PIXEL_ARRAY_TOP;
++		sel->r.width = OV02C10_PIXEL_ARRAY_WIDTH;
++		sel->r.height = OV02C10_PIXEL_ARRAY_HEIGHT;
++		return 0;
++
++	default:
++		return -EINVAL;
++	}
++}
++
+ static int ov02c10_init_state(struct v4l2_subdev *sd,
+ 			      struct v4l2_subdev_state *sd_state)
+ {
++	struct v4l2_rect *crop;
++
+ 	ov02c10_update_pad_format(&supported_modes[0],
+ 				  v4l2_subdev_state_get_format(sd_state, 0));
+ 
++	crop = v4l2_subdev_state_get_crop(sd_state, 0);
++	crop->left = OV02C10_PIXEL_ARRAY_LEFT;
++	crop->top = OV02C10_PIXEL_ARRAY_TOP;
++	crop->width = supported_modes[0].width;
++	crop->height = supported_modes[0].height;
++
+ 	return 0;
+ }
+ 
+@@ -771,6 +823,7 @@
+ static const struct v4l2_subdev_pad_ops ov02c10_pad_ops = {
+ 	.set_fmt = ov02c10_set_format,
+ 	.get_fmt = v4l2_subdev_get_fmt,
++	.get_selection = ov02c10_get_selection,
+ 	.enum_mbus_code = ov02c10_enum_mbus_code,
+ 	.enum_frame_size = ov02c10_enum_frame_size,
+ 	.enable_streams = ov02c10_enable_streams,

@@ -1,0 +1,28 @@
+# Maintainer: Georgi Hristov <16693399+gohv@users.noreply.github.com>
+
+pkgname=ov02c10-dkms
+pkgver=0.1
+pkgrel=1
+pkgdesc="OmniVision OV02C10 V4L2 camera sensor driver with get_selection support (DKMS, Linux 7.3.x)"
+arch=('any')
+url="https://github.com/gohv/xps13-9340-camera"
+license=('GPL-2.0-only')
+depends=('dkms')
+source=(
+  'ov02c10.c'
+  'Makefile'
+  'dkms.conf'
+)
+sha512sums=(
+  '1721e3f40b0a95c451483ad92f98f6c1b6aba46bfd1b6b7eed0506f6516d95c690797056f76e33362b7b453fc3d0c54617ec868b86b9472d0a3edb095ec412a2'
+  '3457300a2ceedcf0fe119484e5d1077fe9958b74f3a85cabcf25dcb00850c53c57af60b18caa3bc5b9300b4a8ff4f9b3feb1977aea9df984774d1a2944cd180e'
+  'f8c7ced8c47ed9cfb7ad05bd897ddbf4b1c0c67c55b52561e54b5c48ff924bc4ab08210f939ea7a18a3ce089ba8f29bd7aca199992ff6c69a0261b28a72fe954'
+)
+
+package() {
+  local dkms_dir="$pkgdir/usr/src/ov02c10-$pkgver"
+  install -dm755 "$dkms_dir"
+  install -m644 "$srcdir/ov02c10.c" "$dkms_dir/ov02c10.c"
+  install -m644 "$srcdir/Makefile" "$dkms_dir/Makefile"
+  install -m644 "$srcdir/dkms.conf" "$dkms_dir/dkms.conf"
+}

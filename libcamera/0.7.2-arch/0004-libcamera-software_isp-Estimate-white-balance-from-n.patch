@@ -1,0 +1,257 @@
+From abd1e53e53166ee2cdd463dc5128bfb35596719d Mon Sep 17 00:00:00 2001
+From: Martin Neiva de Carvalho <martincarvalho@gmail.com>
+Date: Thu, 10 Dec 2026 10:46:21 +0100
+Subject: [PATCH 4/7] libcamera: software_isp: Estimate white balance from
+ neutral pixels
+
+Backported to 0.7.2 (src/ipa/simple, RGB<float> DebayerParams).
+
+Signed-off-by: Martin Neiva de Carvalho <martincarvalho@gmail.com>
+---
+ .../internal/software_isp/swisp_stats.h       |  8 +++
+ .../internal/software_isp/swstats_cpu.h       |  5 ++
+ src/ipa/simple/algorithms/awb.cpp             | 18 ++++--
+ src/libcamera/software_isp/debayer_cpu.cpp    |  2 +
+ src/libcamera/software_isp/debayer_egl.cpp    |  2 +
+ src/libcamera/software_isp/swstats_cpu.cpp    | 62 +++++++++++++++++--
+ 6 files changed, 86 insertions(+), 11 deletions(-)
+
+diff --git a/include/libcamera/internal/software_isp/swisp_stats.h b/include/libcamera/internal/software_isp/swisp_stats.h
+index 77b70a2..cb2211d 100644
+--- a/include/libcamera/internal/software_isp/swisp_stats.h
++++ b/include/libcamera/internal/software_isp/swisp_stats.h
+@@ -39,6 +39,14 @@ struct SwIspStats {
+ 	 * level from the sums, which is a per-pixel offset.
+ 	 */
+ 	uint64_t sumSamples_;
++	/**
++	 * \brief Sums over only those sampled pixels that already look neutral
++	 */
++	RGB<uint64_t> sumNeutral_;
++	/**
++	 * \brief Number of sampled pixels that contributed to sumNeutral_
++	 */
++	uint64_t sumNeutralSamples_;
+ 	/**
+ 	 * \brief Number of bins in the yHistogram
+ 	 */
+diff --git a/include/libcamera/internal/software_isp/swstats_cpu.h b/include/libcamera/internal/software_isp/swstats_cpu.h
+index 5518709..8ee3c22 100644
+--- a/include/libcamera/internal/software_isp/swstats_cpu.h
++++ b/include/libcamera/internal/software_isp/swstats_cpu.h
+@@ -54,6 +54,7 @@ public:
+ 
+ 	int configure(const StreamConfiguration &inputCfg, unsigned int statsBufferCount = 1);
+ 	void setWindow(const Rectangle &window);
++	void setNeutralReference(const RGB<float> &gains, const RGB<float> &blackLevel);
+ 	void startFrame(uint32_t frame);
+ 	void finishFrame(uint32_t frame, uint32_t bufferId);
+ 	void processFrame(uint32_t frame, uint32_t bufferId, MappedFrameBuffer &input);
+@@ -106,6 +107,10 @@ private:
+ 
+ 	processFrameFn processFrame_;
+ 
++	/* Reference the neutral-pixel test is taken against, from the IPA. */
++	float neutralGains_[3] = { 1.0f, 1.0f, 1.0f };
++	float neutralBlack_ = 0.0f;
++
+ 	/* Variables set by configure(), used every line */
+ 	statsProcessFn stats0_;
+ 	statsProcessFn stats2_;
+diff --git a/src/ipa/simple/algorithms/awb.cpp b/src/ipa/simple/algorithms/awb.cpp
+index 347fcc9..cc0243e 100644
+--- a/src/ipa/simple/algorithms/awb.cpp
++++ b/src/ipa/simple/algorithms/awb.cpp
+@@ -57,11 +57,19 @@ void Awb::process(IPAContext &context,
+ 		return;
+ 
+ 	/*
+-	 * Saturated pixels are not counted in the sums, so the number of
+-	 * contributing pixels comes from the statistics rather than from the
+-	 * histogram, which counts every pixel sampled.
++	 * Prefer the pixels that already look neutral under the current gains,
++	 * falling back to the whole frame when less than a twentieth qualifies.
+ 	 */
+-	const uint64_t nPixels = stats->sumSamples_;
++	constexpr double kMinNeutralFraction = 0.05;
++
++	uint64_t nPixels = stats->sumNeutralSamples_;
++	RGB<uint64_t> rawSum = stats->sumNeutral_;
++
++	if (nPixels < stats->sumSamples_ * kMinNeutralFraction) {
++		nPixels = stats->sumSamples_;
++		rawSum = stats->sum_;
++	}
++
+ 	if (!nPixels)
+ 		return;
+ 
+@@ -76,7 +84,7 @@ void Awb::process(IPAContext &context,
+ 	 * Make sure the sums are at least minValid, while preventing unsigned
+ 	 * integer underflow.
+ 	 */
+-	const RGB<uint64_t> sum = stats->sum_.max(offset + minValid) - offset;
++	const RGB<uint64_t> sum = rawSum.max(offset + minValid) - offset;
+ 
+ 	/*
+ 	 * Calculate red and blue gains for AWB.
+diff --git a/src/libcamera/software_isp/debayer_cpu.cpp b/src/libcamera/software_isp/debayer_cpu.cpp
+index 49382b4..94054f6 100644
+--- a/src/libcamera/software_isp/debayer_cpu.cpp
++++ b/src/libcamera/software_isp/debayer_cpu.cpp
+@@ -1075,6 +1075,8 @@ void DebayerCpu::process(uint32_t frame, FrameBuffer *input, FrameBuffer *output
+ 
+ 	updateLookupTables(params);
+ 
++	stats_->setNeutralReference(params.gains, params.blackLevel);
++
+ 	/* Copy metadata from the input buffer */
+ 	FrameMetadata &metadata = output->_d()->metadata();
+ 	metadata.status = input->metadata().status;
+diff --git a/src/libcamera/software_isp/debayer_egl.cpp b/src/libcamera/software_isp/debayer_egl.cpp
+index 02651fe..4558dc5 100644
+--- a/src/libcamera/software_isp/debayer_egl.cpp
++++ b/src/libcamera/software_isp/debayer_egl.cpp
+@@ -626,6 +626,8 @@ void DebayerEGL::process(uint32_t frame, FrameBuffer *input, FrameBuffer *output
+ {
+ 	bench_.startFrame();
+ 
++	stats_->setNeutralReference(params.gains, params.blackLevel);
++
+ 	/* Copy metadata from the input buffer */
+ 	FrameMetadata &metadata = output->_d()->metadata();
+ 	metadata.status = input->metadata().status;
+diff --git a/src/libcamera/software_isp/swstats_cpu.cpp b/src/libcamera/software_isp/swstats_cpu.cpp
+index 7937d57..e2bca3e 100644
+--- a/src/libcamera/software_isp/swstats_cpu.cpp
++++ b/src/libcamera/software_isp/swstats_cpu.cpp
+@@ -11,6 +11,8 @@
+ 
+ #include "libcamera/internal/software_isp/swstats_cpu.h"
+ 
++#include <cmath>
++
+ #include <libcamera/base/log.h>
+ 
+ #include <libcamera/stream.h>
+@@ -172,6 +174,8 @@ SwStatsCpu::SwStatsCpu(const CameraManager &cm)
+  * excluded from the colour sums.
+  */
+ static constexpr unsigned int kSaturationThreshold = 248;
++static constexpr float kNeutralTolerance = 0.20f;
++static constexpr float kNeutralMinLevel = 8.0f;
+ 
+ static constexpr unsigned int kRedYMul = 77; /* 0.299 * 256 */
+ static constexpr unsigned int kGreenYMul = 150; /* 0.587 * 256 */
+@@ -184,7 +188,11 @@ static constexpr unsigned int kBlueYMul = 29; /* 0.114 * 256 */
+ 	uint64_t sumR = 0;                \
+ 	uint64_t sumG = 0;                \
+ 	uint64_t sumB = 0;                \
+-	uint64_t nSamples = 0;
++	uint64_t nSamples = 0;            \
++	uint64_t sumNR = 0;               \
++	uint64_t sumNG = 0;               \
++	uint64_t sumNB = 0;               \
++	uint64_t nNeutral = 0;
+ 
+ #define SWSTATS_ACCUMULATE_LINE_STATS(div)      \
+ 	if (r < kSaturationThreshold * (div) && \
+@@ -194,6 +202,7 @@ static constexpr unsigned int kBlueYMul = 29; /* 0.114 * 256 */
+ 		sumG += g;                      \
+ 		sumB += b;                      \
+ 		nSamples++;                     \
++		SWSTATS_ACCUMULATE_NEUTRAL(div) \
+ 	}                                       \
+                                                 \
+ 	yVal = r * kRedYMul;                    \
+@@ -201,11 +210,35 @@ static constexpr unsigned int kBlueYMul = 29; /* 0.114 * 256 */
+ 	yVal += b * kBlueYMul;                  \
+ 	stats.yHistogram[yVal * SwIspStats::kYHistogramSize / (256 * 256 * (div))]++;
+ 
+-#define SWSTATS_FINISH_LINE_STATS() \
+-	stats.sum_.r() += sumR;     \
+-	stats.sum_.g() += sumG;     \
+-	stats.sum_.b() += sumB;     \
+-	stats.sumSamples_ += nSamples;
++#define SWSTATS_ACCUMULATE_NEUTRAL(div)                    \
++	{                                                  \
++		float black = neutralBlack_ * (div);       \
++		float nr = (r - black) * neutralGains_[0]; \
++		float ng = (g - black) * neutralGains_[1]; \
++		float nb = (b - black) * neutralGains_[2]; \
++		float mean = (nr + ng + nb) / 3.0f;        \
++		float tol = kNeutralTolerance * mean;      \
++                                                           \
++		if (mean > kNeutralMinLevel * (div) &&     \
++		    std::abs(nr - mean) < tol &&           \
++		    std::abs(ng - mean) < tol &&           \
++		    std::abs(nb - mean) < tol) {           \
++			sumNR += r;                        \
++			sumNG += g;                        \
++			sumNB += b;                        \
++			nNeutral++;                        \
++		}                                          \
++	}
++
++#define SWSTATS_FINISH_LINE_STATS()     \
++	stats.sum_.r() += sumR;         \
++	stats.sum_.g() += sumG;         \
++	stats.sum_.b() += sumB;         \
++	stats.sumSamples_ += nSamples;  \
++	stats.sumNeutral_.r() += sumNR; \
++	stats.sumNeutral_.g() += sumNG; \
++	stats.sumNeutral_.b() += sumNB; \
++	stats.sumNeutralSamples_ += nNeutral;
+ 
+ void SwStatsCpu::statsBGGR8Line0(const uint8_t *src[], SwIspStats &stats)
+ {
+@@ -388,6 +421,16 @@ void SwStatsCpu::statsGBRG12PLine0(const uint8_t *src[], SwIspStats &stats)
+ 	SWSTATS_FINISH_LINE_STATS()
+ }
+ 
++void SwStatsCpu::setNeutralReference(const RGB<float> &gains,
++				     const RGB<float> &blackLevel)
++{
++	for (unsigned int i = 0; i < 3; i++)
++		neutralGains_[i] = gains[i];
++
++	/* The line statistics work on an 8-bit scale times the format divisor. */
++	neutralBlack_ = blackLevel[1] * 255.0f;
++}
++
+ /**
+  * \brief Reset state to start statistics gathering for a new frame
+  * \param[in] frame The frame number
+@@ -405,6 +448,8 @@ void SwStatsCpu::startFrame(uint32_t frame)
+ 	for (auto &s : stats_) {
+ 		s.sum_ = RGB<uint64_t>({ 0, 0, 0 });
+ 		s.sumSamples_ = 0;
++		s.sumNeutral_ = RGB<uint64_t>({ 0, 0, 0 });
++		s.sumNeutralSamples_ = 0;
+ 		s.yHistogram.fill(0);
+ 	}
+ }
+@@ -423,15 +468,20 @@ void SwStatsCpu::finishFrame(uint32_t frame, uint32_t bufferId)
+ 	if (valid) {
+ 		sharedStats_->sum_ = RGB<uint64_t>({ 0, 0, 0 });
+ 		sharedStats_->sumSamples_ = 0;
++		sharedStats_->sumNeutral_ = RGB<uint64_t>({ 0, 0, 0 });
++		sharedStats_->sumNeutralSamples_ = 0;
+ 		sharedStats_->yHistogram.fill(0);
+ 		for (const auto &s : stats_) {
+ 			sharedStats_->sum_ += s.sum_;
+ 			sharedStats_->sumSamples_ += s.sumSamples_;
++			sharedStats_->sumNeutral_ += s.sumNeutral_;
++			sharedStats_->sumNeutralSamples_ += s.sumNeutralSamples_;
+ 			for (unsigned int j = 0; j < SwIspStats::kYHistogramSize; j++)
+ 				sharedStats_->yHistogram[j] += s.yHistogram[j];
+ 		}
+ 
+ 		sharedStats_->sum_ >>= sumShift_;
++		sharedStats_->sumNeutral_ >>= sumShift_;
+ 	}
+ 
+ 	sharedStats_->valid = valid;
+-- 
+2.56.1
+

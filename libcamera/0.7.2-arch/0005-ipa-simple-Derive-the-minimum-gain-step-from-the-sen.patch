@@ -1,0 +1,31 @@
+From 7d710b39ccda5b9e6f9f91cd074d109e16873179 Mon Sep 17 00:00:00 2001
+From: Martin Neiva de Carvalho <martincarvalho@gmail.com>
+Date: Thu, 10 Dec 2026 10:46:31 +0100
+Subject: [PATCH 5/7] ipa: simple: Derive the minimum gain step from the sensor
+
+Backported to 0.7.2 (src/ipa/simple/soft_simple.cpp).
+
+Signed-off-by: Martin Neiva de Carvalho <martincarvalho@gmail.com>
+---
+ src/ipa/simple/soft_simple.cpp | 5 ++---
+ 1 file changed, 2 insertions(+), 3 deletions(-)
+
+diff --git a/src/ipa/simple/soft_simple.cpp b/src/ipa/simple/soft_simple.cpp
+index 629e1a3..d5aa023 100644
+--- a/src/ipa/simple/soft_simple.cpp
++++ b/src/ipa/simple/soft_simple.cpp
+@@ -229,9 +229,8 @@ int IPASoftSimple::configure(const IPAConfigInfo &configInfo)
+ 		context_.configuration.agc.againMax = camHelper_->gain(againMax);
+ 		context_.configuration.agc.again10 = std::max(context_.configuration.agc.againMin, 1.0);
+ 		context_.configuration.agc.againMinStep =
+-			(context_.configuration.agc.againMax -
+-			 context_.configuration.agc.againMin) /
+-			100.0;
++			camHelper_->gain(againMin + 1) -
++			camHelper_->gain(againMin);
+ 		if (camHelper_->blackLevel().has_value()) {
+ 			/*
+ 			 * The black level from camHelper_ is a 16 bit value, software ISP
+-- 
+2.56.1
+

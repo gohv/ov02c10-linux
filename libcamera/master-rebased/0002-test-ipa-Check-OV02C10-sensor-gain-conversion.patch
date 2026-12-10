@@ -1,0 +1,90 @@
+From 082549a4f6466bcb08e1751161325f4e0c766bac Mon Sep 17 00:00:00 2001
+From: Birk Skyum <birk.skyum@pm.me>
+Date: Sun, 6 Sep 2026 22:41:46 +0200
+Subject: [PATCH 2/5] test: ipa: Check OV02C10 sensor gain conversion
+
+Exercise the sensor helper through its factory, checking registration,
+the black level and both gain conversions across the analogue gain range
+exposed by the driver. In particular, control code 16 must mean unity
+gain, not 16x gain.
+
+This is a follow-up to Martin Neiva de Carvalho's OV02C10 helper, not a
+replacement for it.
+
+Signed-off-by: Birk Skyum <birk.skyum@pm.me>
+---
+ test/ipa/libipa/camera_sensor_helper.cpp | 49 ++++++++++++++++++++++++
+ test/ipa/libipa/meson.build              |  1 +
+ 2 files changed, 50 insertions(+)
+ create mode 100644 test/ipa/libipa/camera_sensor_helper.cpp
+
+diff --git a/test/ipa/libipa/camera_sensor_helper.cpp b/test/ipa/libipa/camera_sensor_helper.cpp
+new file mode 100644
+index 0000000..ba0966d
+--- /dev/null
++++ b/test/ipa/libipa/camera_sensor_helper.cpp
+@@ -0,0 +1,49 @@
++/* SPDX-License-Identifier: GPL-2.0-or-later */
++/*
++ * Copyright (C) 2026, Birk Skyum
++ *
++ * OV02C10 sensor helper regression tests
++ */
++
++#include "camera_sensor_helper.h"
++
++#include <iostream>
++#include <stdint.h>
++
++#include "test.h"
++
++using namespace libcamera;
++using namespace libcamera::ipa;
++
++class CameraSensorHelperTest : public Test
++{
++protected:
++	int run() override
++	{
++		auto helper = CameraSensorHelperFactoryBase::create("ov02c10");
++		if (!helper) {
++			std::cout << "OV02C10 helper is not registered" << std::endl;
++			return TestFail;
++		}
++
++		if (helper->blackLevel() != 4096) {
++			std::cout << "Incorrect OV02C10 black level" << std::endl;
++			return TestFail;
++		}
++
++		/* The driver exposes gain in 1/16th steps, from 1x to 15.5x. */
++		for (uint32_t code = 16; code <= 248; ++code) {
++			double gain = code / 16.0;
++			if (helper->gain(code) != gain ||
++			    helper->gainCode(gain) != code) {
++				std::cout << "Incorrect OV02C10 gain at code "
++					  << code << std::endl;
++				return TestFail;
++			}
++		}
++
++		return TestPass;
++	}
++};
++
++TEST_REGISTER(CameraSensorHelperTest)
+diff --git a/test/ipa/libipa/meson.build b/test/ipa/libipa/meson.build
+index c3e2558..b229d29 100644
+--- a/test/ipa/libipa/meson.build
++++ b/test/ipa/libipa/meson.build
+@@ -1,6 +1,7 @@
+ # SPDX-License-Identifier: CC0-1.0
+ 
+ libipa_test = [
++    {'name': 'camera_sensor_helper', 'sources': ['camera_sensor_helper.cpp']},
+     {'name': 'fixedpoint', 'sources': ['fixedpoint.cpp']},
+     {'name': 'histogram', 'sources': ['histogram.cpp']},
+     {'name': 'interpolator', 'sources': ['interpolator.cpp']},
+-- 
+2.56.1
+

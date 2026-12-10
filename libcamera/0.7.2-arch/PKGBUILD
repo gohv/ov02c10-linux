@@ -1,0 +1,238 @@
+# Based on Arch Linux extra/libcamera 0.7.2-4 PKGBUILD:
+# Contributor: David Runge <dvzrv@archlinux.org>
+# Contributor: Carl Smedstad <carsme@archlinux.org>
+# Patched with OV02C10 sensor helper/properties and Software ISP AWB/AGC/crop fixes.
+
+pkgbase=libcamera
+pkgname=(
+  libcamera
+  libcamera-ipa
+  libcamera-tools
+  gst-plugin-libcamera
+)
+pkgver=0.7.2
+pkgrel=4.1
+pkgdesc="A complex camera support library for Linux, Android, and ChromeOS (OV02C10 + SoftISP patches)"
+arch=(x86_64)
+url="https://libcamera.org/"
+_url=https://git.libcamera.org/libcamera/libcamera.git
+makedepends=(
+  cmake
+  git
+  glib2
+  gst-plugins-base
+  gtest
+  libdrm
+  libevent
+  libgcc
+  libjpeg-turbo
+  libstdc++
+  libtiff
+  libyaml
+  libyuv
+  meson
+  python-jinja
+  python-ply
+  python-yaml
+  qt6-base
+  sdl2
+  systemd
+)
+source=(
+  "git+$_url#tag=v$pkgver"
+  "$pkgbase-fix-python3.14-macro-redefinition.patch"
+  "0001-ipa-libipa-camera_sensor_helper-Add-OV02C10.patch"
+  "0002-test-ipa-Check-OV02C10-sensor-gain-conversion.patch"
+  "0003-libcamera-software_isp-Exclude-saturated-pixels-from.patch"
+  "0004-libcamera-software_isp-Estimate-white-balance-from-n.patch"
+  "0005-ipa-simple-Derive-the-minimum-gain-step-from-the-sen.patch"
+  "0006-libcamera-software_isp-Centre-the-crop-the-GPU-debay.patch"
+  "0007-libcamera-camera_sensor_properties-Add-OV02C10.patch"
+)
+sha512sums=(
+  'a5656356617a01a7e8feb535380869d38b7c58139c7f99385af355629d3e1927bbd8847f7bec755c753c72f6b065df76de53c15f9af2e5901e83e7a144a2ddcd'
+  '8b54cbdf6ed767ae8d52a14480a4653f4f3a1c2187c4ccf7ceb65eaa60c819cce514122591d6e0c2dfc39d7482739f8fdd4090dbaf63701445510eefc88fb19f'
+  'bf17f00b1a3b9457bd13cb49eda7f5e6721ff7f83f0ad4604052724626d2e560cdbf04b851945b570f09463bec8821ecfafe42edf4f612e1c8abe7a0350644da'
+  '8bd30e1e34eb56aa92cc7374b0015120874fc2cd67d1f5f8f270db41d5e971318edee49a68010bc9c74fe38b91b8a8e5d1a62f248773a4c95d4ab7e0f426eb8b'
+  '5422ac4cab71b882f31f040b87be55ec0dda18d17741615ce638ea94564711f519321d0089d7b5b8af50847264772e1e20c47086feb18db0154ae446640cc1d5'
+  'ac9d0de1eb24a4d4cfcb5397117471eca8ef4b6240111f6c7775fa4494f9e97b9864c43b968c7aad8759a75cd5440d1c1bf938984c58f47f912a1b4d557d883a'
+  'bb08c292775c95e908f6b4a70210eb3be6b9ec90da0832729e3e34ad7b1cb4306c6ffebddb2eaadb234434f069f24996be44fafa94ce5e9477f2d5c247075441'
+  'e20868ec1fedfdb75dbcb29da8d82c8a56a87902f2d8692df61cc841e770bf990ece8f5047c58df01823752fc0839b0da4bc14a781dd1c9f8209a9c0528d7195'
+  'd93fdc1319822d530df81cd36aeda6b15b38ac063c44b8d617476aab06c48fd6ce38d121107da4fa990e6421325f2e5cf88ba1a800da23683e468f5c36a0c045'
+)
+b2sums=(
+  '1dbd3f78f8d9a2484331798b18b871d7585b5928988e91d586366049d85e3f126e7cfc58494400e69feeec99a77894252d582f0d8f183508e5d1b8220e70f3d5'
+  '4a0e24feed22d32b83b0ec49c9a7616b77deb26cae82c17a38b54a81a0468e982852147bc2d5e3b611ba014ddbd7647acfe2e68591542420da73945ba1c0d6c2'
+  '5509950453cc400d46be5d69c3ad6fa17dd6607bee61e0745d1a4047cd59d04959a32072200d6df0a661d43df5cd64bea077246a783b71e980e280bf7cff621d'
+  '6392d033038c882ef838d1292cb28543ffc598a240b5a7a6b22da6c4b15714f293591d1f9ea615993944de005c1b5f312f98c7825f1702d14806f9ee15405b06'
+  '8a53450cff1246c09057b86bda3cdf52ee9a2a753ce41da259cf4315d6e55ad7d5eca8f2377898fb938fed09f6270e88ce5bf9a351729600eb91811b81dd332a'
+  '1967fe10163a9b84b5604358cf758c58a7ab56c3295565837e331eb22fdabb937f4572db2b536c82419060a0876a87de827a357ef2123c9e683facfe6875b336'
+  'f7232baf38db2987d76f682e9ea4a6ec479927f0d00710e48726739dca379e7a5764d91050a9b4133ee8764e7a70d7f3d40ee4c3d85a0b8145dd7e53ad5e1d39'
+  'f16d3af3e96fa2963b26cb84d3af98f7f76a9071b3ef72ede4d6386a70e13ef108623bf59ec6bbe9f8d497b5a06750e7aeacbcf80eff159167c0059bff5674f0'
+  'a85bb33b2083e23f36187814567d990536775fba4142650dd9c3347faeb158aa479f076aa22b6480ce45311ad6929cff51081c7732a36c1874b8b6e6317fb60e'
+)
+
+_pick() {
+  local p="$1" f d; shift
+  for f; do
+    d="$srcdir/$p/${f#$pkgdir/}"
+    mkdir -p "$(dirname "$d")"
+    mv "$f" "$d"
+    rmdir -p --ignore-fail-on-non-empty "$(dirname "$f")"
+  done
+}
+
+prepare() {
+  cd $pkgbase
+  patch -Np1 < ../$pkgbase-fix-python3.14-macro-redefinition.patch
+  patch -Np1 < ../0001-ipa-libipa-camera_sensor_helper-Add-OV02C10.patch
+  patch -Np1 < ../0002-test-ipa-Check-OV02C10-sensor-gain-conversion.patch
+  patch -Np1 < ../0003-libcamera-software_isp-Exclude-saturated-pixels-from.patch
+  patch -Np1 < ../0004-libcamera-software_isp-Estimate-white-balance-from-n.patch
+  patch -Np1 < ../0005-ipa-simple-Derive-the-minimum-gain-step-from-the-sen.patch
+  patch -Np1 < ../0006-libcamera-software_isp-Centre-the-crop-the-GPU-debay.patch
+  patch -Np1 < ../0007-libcamera-camera_sensor_properties-Add-OV02C10.patch
+
+  # add version, so that utils/gen-version.sh may rely on it
+  printf "%s\n" "$pkgver" > .tarball-version
+}
+
+build() {
+  local meson_options=(
+    -D v4l2=enabled
+    -D tracing=disabled
+    -D documentation=disabled
+    -D pycamera=disabled
+    -D test=true
+  )
+
+  arch-meson $pkgbase build "${meson_options[@]}"
+  meson compile -C build
+}
+
+check() {
+  # Skip tests failing due to requiring CLONE_NEWUSER/CLONE_NEWNET
+  local tests=$(
+    meson test -C build --list | awk '{print $3}' \
+      | grep -v single_stream_test \
+      | grep -v multi_stream_test \
+      | grep -v memory_lifetime_test \
+  )
+  # shellcheck disable=SC2068
+  meson test -C build ${tests[@]}
+}
+
+package_libcamera() {
+  license=(
+    Apache-2.0
+    CC0-1.0
+    'GPL-2.0-only WITH Linux-syscall-note'
+    GPL-2.0-or-later
+    LGPL-2.1-or-later
+    'GPL-2.0-or-later WITH Linux-syscall-note OR BSD-3-Clause'
+    'GPL-2.0-or-later WITH Linux-syscall-note OR MIT'
+  )
+  depends=(
+    glibc
+    gnutls
+    libcamera-ipa
+    libelf
+    libgcc
+    libglvnd
+    libstdc++
+    libunwind
+    libyaml
+    libyuv
+    sh
+    systemd-libs libudev.so
+  )
+  optdepends=(
+    'gst-plugin-libcamera: GStreamer plugin'
+    'libcamera-tools: for applications'
+  )
+  provides=(libcamera.so libcamera-base.so)
+
+  meson install -C build --destdir "$pkgdir"
+  install -vDm 644 $pkgbase/LICENSES/{BSD-3-Clause,Linux-syscall-note,MIT}.txt -t "$pkgdir/usr/share/licenses/$pkgname/"
+
+  (
+    cd "$pkgdir"
+    _pick $pkgbase-ipa usr/lib/libcamera/
+    _pick $pkgbase-tools usr/bin/{cam,libcamera-bug-report,lc-compliance,qcam}
+    _pick gst-plugin-$pkgbase usr/lib/gstreamer-*
+  )
+}
+
+package_libcamera-ipa() {
+  pkgdesc+=" - signed IPA"
+  license=(
+    BSD-2-Clause
+    CC-BY-SA-4.0
+    CC0-1.0
+    GPL-2.0-or-later
+    LGPL-2.1-or-later
+  )
+  depends=(
+    glibc
+    libcamera libcamera.so libcamera-base.so
+    libgcc
+    libstdc++
+  )
+  # stripping requires re-signing of IPA libs, so we do it manually
+  options=(!strip)
+
+  strip $pkgname/usr/lib/libcamera/*{.so,proxy}
+  for _lib in $pkgname/usr/lib/libcamera/*.so; do
+    $pkgbase/src/ipa/ipa-sign.sh "$(find build -type f -iname "*ipa-priv-key.pem")" "$_lib" "$_lib.sign"
+  done
+  mv -v $pkgname/* "$pkgdir"
+  install -vDm 644 $pkgbase/LICENSES/BSD-2-Clause.txt -t "$pkgdir/usr/share/licenses/$pkgname/"
+}
+
+package_libcamera-tools() {
+  pkgdesc+=" - tools"
+  license=(
+    BSD-2-Clause
+    CC0-1.0
+    GPL-2.0-or-later
+    LGPL-2.1-or-later
+  )
+  depends=(
+    glibc
+    gtest
+    libcamera libcamera.so libcamera-base.so
+    libdrm
+    libevent libevent-2.1.so libevent_pthreads-2.1.so
+    libgcc
+    libjpeg-turbo libjpeg.so
+    libstdc++
+    libtiff libtiff.so
+    libyaml
+    qt6-base
+    sdl2
+  )
+  conflicts=("$pkgbase-tests<0.0.1-2")
+  replaces=("$pkgbase-tests<0.0.1-2")
+
+  mv -v $pkgname/* "$pkgdir"
+  install -vDm 644 $pkgbase/LICENSES/BSD-2-Clause.txt -t "$pkgdir/usr/share/licenses/$pkgname/"
+}
+
+package_gst-plugin-libcamera() {
+  pkgdesc="Multimedia graph framework - libcamera plugin"
+  license=(
+    CC0-1.0
+    LGPL-2.1-or-later
+  )
+  depends=(
+    glib2 libg{lib,object}-2.0.so
+    glibc
+    gst-plugins-base-libs
+    gstreamer
+    libcamera libcamera.so libcamera-base.so
+    libgcc
+    libstdc++
+  )
+
+  mv -v $pkgname/* "$pkgdir"
+}

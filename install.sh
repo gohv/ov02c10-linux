@@ -1,0 +1,218 @@
+#!/usr/bin/env bash
+# Installer for Dell XPS 13 9340 (OV02C10 + Intel IPU6-v4) camera stack on Arch Linux / Omarchy.
+#
+# Usage:
+#   ./install.sh [--all] [--driver] [--libcamera] [--config] [--force-omarchy] [--noconfirm]
+#
+# Defaults to --all if no component flag is passed.
+
+set -euo pipefail
+
+REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+DO_DRIVER=0
+DO_LIBCAMERA=0
+DO_CONFIG=0
+FORCE_OMARCHY=0
+NOCONFIRM=0
+
+usage() {
+  cat <<'EOF'
+Usage: ./install.sh [options]
+
+Components (defaults to all if none specified):
+  --all            Install ov02c10-dkms, patched libcamera 0.7.2, and configs
+  --driver         Build and install ov02c10-dkms kernel driver package
+  --libcamera      Build and install patched libcamera 0.7.2-4.1 packages
+  --config         Install tuning, udev/modprobe/WirePlumber, and Omarchy relay configs
+
+Options:
+  --force-omarchy  Install Omarchy relay env & systemd units even if /usr/share/omarchy is absent
+  --noconfirm      Pass --noconfirm to makepkg/pacman
+  -h, --help       Show this help
+EOF
+}
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --all)           DO_DRIVER=1; DO_LIBCAMERA=1; DO_CONFIG=1; shift ;;
+    --driver)        DO_DRIVER=1; shift ;;
+    --libcamera)     DO_LIBCAMERA=1; shift ;;
+    --config)        DO_CONFIG=1; shift ;;
+    --force-omarchy) FORCE_OMARCHY=1; shift ;;
+    --noconfirm)     NOCONFIRM=1; shift ;;
+    -h|--help)       usage; exit 0 ;;
+    *)               echo "Unknown option: $1" >&2; usage >&2; exit 2 ;;
+  esac
+done
+
+if (( DO_DRIVER == 0 && DO_LIBCAMERA == 0 && DO_CONFIG == 0 )); then
+  DO_DRIVER=1
+  DO_LIBCAMERA=1
+  DO_CONFIG=1
+fi
+
+if (( EUID == 0 )); then
+  echo "ERROR: Do not run as root. makepkg must run as a regular user and uses sudo when needed." >&2
+  exit 1
+fi
+
+if ! command -v makepkg >/dev/null 2>&1 || ! command -v pacman >/dev/null 2>&1; then
+  echo "ERROR: This installer targets Arch Linux (pacman/makepkg). See README.md for manual installation on other distributions." >&2
+  exit 1
+fi
+
+PRODUCT_NAME="$(cat /sys/class/dmi/id/product_name 2>/dev/null || echo unknown)"
+if [[ "$PRODUCT_NAME" != *"XPS 13 9340"* ]]; then
+  echo "NOTE: Detected hardware '$PRODUCT_NAME' (tested on Dell XPS 13 9340)."
+  echo "      Driver and libcamera patches apply to any Linux OV02C10 system, but"
+  echo "      config/user/omarchy/camera-relay.env uses XPS 13 9340 ACPI path '\\_SB_.PC00.LNK1'."
+fi
+
+MAKEPKG_FLAGS=(-si --needed)
+if (( NOCONFIRM == 1 )); then
+  MAKEPKG_FLAGS+=(--noconfirm)
+fi
+
+backup_and_install_user() {
+  local src="$1" dst="$2"
+  mkdir -p "$(dirname "$dst")"
+  if [[ -f "$dst" ]] && ! cmp -s "$src" "$dst"; then
+    local bak="${dst}.bak.$(date +%Y%m%d%H%M%S)"
+    cp -a "$dst" "$bak"
+    echo "  Backed up existing $dst -> $bak"
+  fi
+  install -m644 "$src" "$dst"
+  echo "  Installed $dst"
+}
+
+backup_and_install_root() {
+  local src="$1" dst="$2"
+  sudo mkdir -p "$(dirname "$dst")"
+  if [[ -f "$dst" ]] && ! cmp -s "$src" "$dst"; then
+    local bak="${dst}.bak.$(date +%Y%m%d%H%M%S)"
+    sudo cp -a "$dst" "$bak"
+    echo "  Backed up existing $dst -> $bak"
+  fi
+  sudo install -m644 "$src" "$dst"
+  echo "  Installed $dst"
+}
+
+install_driver() {
+  echo ""
+  echo "=== [1/3] Building and installing ov02c10-dkms ==="
+  local krel
+  krel="$(uname -r)"
+  if [[ ! -d "/lib/modules/${krel}/build" ]]; then
+    echo "ERROR: Kernel headers not found at /lib/modules/${krel}/build." >&2
+    echo "       Install the headers package for your running kernel (e.g. linux-headers) and re-run." >&2
+    exit 1
+  fi
+
+  # If an older manual (non-pacman) ov02c10/0.1 DKMS tree exists, unregister it first.
+  if [[ -d /usr/src/ov02c10-0.1 ]] && ! pacman -Qo /usr/src/ov02c10-0.1 >/dev/null 2>&1; then
+    echo "  Found untracked manual /usr/src/ov02c10-0.1; removing before pacman-managed install..."
+    sudo dkms remove ov02c10/0.1 --all || true
+    sudo rm -rf /usr/src/ov02c10-0.1
+  fi
+
+  (
+    cd "$REPO_DIR/ov02c10-dkms"
+    makepkg "${MAKEPKG_FLAGS[@]}"
+  )
+
+  echo "  ov02c10-dkms installed. Current DKMS status:"
+  dkms status ov02c10 || true
+}
+
+install_libcamera() {
+  echo ""
+  echo "=== [2/3] Building and installing patched libcamera 0.7.2-4.1 ==="
+  local cur_ver
+  cur_ver="$(pacman -Q libcamera 2>/dev/null | awk '{print $2}' || true)"
+  if [[ -n "$cur_ver" && "$cur_ver" != 0.7.2* ]]; then
+    echo "WARNING: Installed libcamera is '$cur_ver', but this PKGBUILD targets 0.7.2-4.1."
+    echo "         If you are on libcamera 0.8+, see libcamera/master-rebased/ instead."
+  fi
+
+  (
+    cd "$REPO_DIR/libcamera/0.7.2-arch"
+    makepkg "${MAKEPKG_FLAGS[@]}"
+  )
+}
+
+install_config() {
+  echo ""
+  echo "=== [3/3] Installing camera configs ==="
+  local xdg_cfg="${XDG_CONFIG_HOME:-$HOME/.config}"
+  local has_omarchy=0
+  if [[ -x /usr/share/omarchy/bin/omarchy-camera-relay ]] || (( FORCE_OMARCHY == 1 )); then
+    has_omarchy=1
+  fi
+
+  # System DMA-heap uaccess rule (useful on any systemd desktop running libcamera SoftISP)
+  backup_and_install_root \
+    "$REPO_DIR/config/etc/udev/rules.d/60-omarchy-camera.rules" \
+    /etc/udev/rules.d/60-omarchy-camera.rules
+
+  # WirePlumber rule hiding raw Intel IPU6 ISYS nodes
+  backup_and_install_user \
+    "$REPO_DIR/config/user/wireplumber/wireplumber.conf.d/51-ipu6-camera-hide.conf" \
+    "$xdg_cfg/wireplumber/wireplumber.conf.d/51-ipu6-camera-hide.conf"
+
+  # OV02C10 SoftISP tuning file (black level 4096 + best-effort CCM)
+  backup_and_install_user \
+    "$REPO_DIR/config/user/omarchy/camera/ipa/simple/ov02c10.yaml" \
+    "$xdg_cfg/omarchy/camera/ipa/simple/ov02c10.yaml"
+
+  if (( has_omarchy == 1 )); then
+    backup_and_install_root \
+      "$REPO_DIR/config/etc/modprobe.d/90-omarchy-camera.conf" \
+      /etc/modprobe.d/90-omarchy-camera.conf
+    backup_and_install_root \
+      "$REPO_DIR/config/etc/modules-load.d/omarchy-camera.conf" \
+      /etc/modules-load.d/omarchy-camera.conf
+    backup_and_install_user \
+      "$REPO_DIR/config/user/omarchy/camera-relay.env" \
+      "$xdg_cfg/omarchy/camera-relay.env"
+    backup_and_install_user \
+      "$REPO_DIR/config/user/systemd/user/omarchy-camera-relay.service" \
+      "$xdg_cfg/systemd/user/omarchy-camera-relay.service"
+    backup_and_install_user \
+      "$REPO_DIR/config/user/systemd/user/omarchy-camera-guard.service" \
+      "$xdg_cfg/systemd/user/omarchy-camera-guard.service"
+
+    sudo udevadm control --reload-rules
+    sudo udevadm trigger --subsystem-match=dma_heap || true
+    systemctl --user daemon-reload
+    systemctl --user enable --now omarchy-camera-relay.service omarchy-camera-guard.service || true
+    systemctl --user restart wireplumber.service || true
+  else
+    sudo udevadm control --reload-rules
+    sudo udevadm trigger --subsystem-match=dma_heap || true
+    systemctl --user restart wireplumber.service || true
+    echo ""
+    echo "NOTE: /usr/share/omarchy/bin/omarchy-camera-relay not found, so Omarchy relay"
+    echo "      units and v4l2loopback configs were skipped. Pass --force-omarchy to install them."
+    echo "      To use the OV02C10 tuning file directly with libcamera, either set:"
+    echo "        LIBCAMERA_IPA_CONFIG_PATH=$xdg_cfg/omarchy/camera/ipa"
+    echo "      or copy ov02c10.yaml to /usr/share/libcamera/ipa/simple/ov02c10.yaml."
+  fi
+}
+
+(( DO_DRIVER == 1 )) && install_driver
+(( DO_LIBCAMERA == 1 )) && install_libcamera
+(( DO_CONFIG == 1 )) && install_config
+
+echo ""
+echo "=== Done ==="
+if (( DO_DRIVER == 1 )); then
+  echo "Reboot to load the updated ov02c10 kernel module cleanly."
+  echo "After reboot, verify with:"
+  echo "  v4l2-ctl -d \$(grep -l '^ov02c10' /sys/class/video4linux/v4l-subdev*/name | sed 's|.*/\\(v4l-subdev[0-9]*\\)/name|/dev/\\1|') --get-subdev-selection target=crop_bounds"
+  echo "  $REPO_DIR/tools/camera-bench.sh regression"
+elif (( DO_LIBCAMERA == 1 )); then
+  if systemctl --user is-active --quiet omarchy-camera-relay.service 2>/dev/null; then
+    systemctl --user restart omarchy-camera-relay.service
+    echo "Restarted omarchy-camera-relay.service with the updated libcamera libraries."
+  fi
+fi

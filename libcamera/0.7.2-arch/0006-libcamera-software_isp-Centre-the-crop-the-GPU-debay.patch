@@ -1,0 +1,34 @@
+From ae763cde4e9772f082492e891ceb2b180dddbe4a Mon Sep 17 00:00:00 2001
+From: Martin Neiva de Carvalho <martincarvalho@gmail.com>
+Date: Thu, 10 Dec 2026 10:46:31 +0100
+Subject: [PATCH 6/7] libcamera: software_isp: Centre the crop the GPU debayer
+ applies
+
+Signed-off-by: Martin Neiva de Carvalho <martincarvalho@gmail.com>
+---
+ src/libcamera/software_isp/debayer_egl.cpp | 5 +++--
+ 1 file changed, 3 insertions(+), 2 deletions(-)
+
+diff --git a/src/libcamera/software_isp/debayer_egl.cpp b/src/libcamera/software_isp/debayer_egl.cpp
+index 4558dc5..22a1d1a 100644
+--- a/src/libcamera/software_isp/debayer_egl.cpp
++++ b/src/libcamera/software_isp/debayer_egl.cpp
+@@ -411,12 +411,13 @@ void DebayerEGL::setShaderVariableValues(eGLImage &eglImageIn, const DebayerPara
+ 	 */
+ 	GLfloat scale = std::max((GLfloat)outputSize_.width / nativeOutputSize_.width,
+ 				 (GLfloat)outputSize_.height / nativeOutputSize_.height);
+-	GLfloat trans = -(1.0f - scale);
++	GLfloat transX = (GLfloat)outputSize_.width / width_ - 1.0f;
++	GLfloat transY = (GLfloat)outputSize_.height / height_ - 1.0f;
+ 	GLfloat projMatrix[] = {
+ 		scale, 0, 0, 0,
+ 		0, scale, 0, 0,
+ 		0, 0, 1, 0,
+-		trans, trans, 0, 1
++		transX, transY, 0, 1
+ 	};
+ 	/* Static const coordinates */
+ 	static const GLfloat vcoordinates[4][2] = {
+-- 
+2.56.1
+

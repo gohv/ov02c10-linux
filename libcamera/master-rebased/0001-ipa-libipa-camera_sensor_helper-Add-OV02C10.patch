@@ -1,0 +1,49 @@
+From 4202a5aa3065fa1643c491ed361ddd257e7a8f0d Mon Sep 17 00:00:00 2001
+From: Martin Neiva de Carvalho <martincarvalho@gmail.com>
+Date: Wed, 9 Dec 2026 21:36:10 +0100
+Subject: [PATCH 1/5] ipa: libipa: camera_sensor_helper: Add OV02C10
+
+The OmniVision OV02C10 is used as the front sensor on several Intel IPU6
+laptops, where it is driven by the software ISP and so depends on this
+helper to make sense of its gain control.
+
+V4L2_CID_ANALOGUE_GAIN on this sensor has a minimum and a default of
+0x10, which is unity gain, so the code is expressed in 1/16th steps.
+The black level matches 0x40 at 10 bits and exposure margin is 8 lines
+per drivers/media/i2c/ov02c10.c.
+
+Rebased onto current master (REGISTER_CAMERA_SENSOR_HELPER argument order
+and exposureMargin_ = 8).
+
+Signed-off-by: Martin Neiva de Carvalho <martincarvalho@gmail.com>
+---
+ src/ipa/libipa/camera_sensor_helper.cpp | 13 +++++++++++++
+ 1 file changed, 13 insertions(+)
+
+diff --git a/src/ipa/libipa/camera_sensor_helper.cpp b/src/ipa/libipa/camera_sensor_helper.cpp
+index c5c8a44..6287759 100644
+--- a/src/ipa/libipa/camera_sensor_helper.cpp
++++ b/src/ipa/libipa/camera_sensor_helper.cpp
+@@ -762,6 +762,19 @@ public:
+ };
+ REGISTER_CAMERA_SENSOR_HELPER(CameraSensorHelperOv01a10, "ov01a10")
+ 
++class CameraSensorHelperOv02c10 : public CameraSensorHelper
++{
++public:
++	CameraSensorHelperOv02c10()
++	{
++		/* From Linux kernel driver: 0x40 at 10bits. */
++		blackLevel_ = 4096;
++		gain_ = AnalogueGainLinear{ 1, 0, 0, 16 };
++		exposureMargin_ = 8;
++	}
++};
++REGISTER_CAMERA_SENSOR_HELPER(CameraSensorHelperOv02c10, "ov02c10")
++
+ class CameraSensorHelperOv08d10 : public CameraSensorHelper
+ {
+ public:
+-- 
+2.56.1
+

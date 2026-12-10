@@ -1,0 +1,40 @@
+From a29e2d5118c4a509a7cea9b1d8a1f289837bcaef Mon Sep 17 00:00:00 2001
+From: Georgi Hristov <16693399+gohv@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 21:45:37 +0100
+Subject: [PATCH 5/5] libcamera: camera_sensor_properties: Add OV02C10
+
+Add static sensor properties for the OmniVision OV02C10 (1.116 um unit
+cell size per datasheet, test pattern modes matching drivers/media/i2c/ov02c10.c).
+Sensor frame delays are left empty until experimentally verified on hardware.
+---
+ src/libcamera/sensor/camera_sensor_properties.cpp | 14 ++++++++++++++
+ 1 file changed, 14 insertions(+)
+
+diff --git a/src/libcamera/sensor/camera_sensor_properties.cpp b/src/libcamera/sensor/camera_sensor_properties.cpp
+index fbe82d4..b463d2e 100644
+--- a/src/libcamera/sensor/camera_sensor_properties.cpp
++++ b/src/libcamera/sensor/camera_sensor_properties.cpp
+@@ -416,6 +416,20 @@ const CameraSensorProperties *CameraSensorProperties::get(const std::string &sen
+ 				.hblankDelay = 2
+ 			},
+ 		} },
++		{ "ov02c10", {
++			.unitCellSize = { 1116, 1116 },
++			.testPatternModes = {
++				{ controls::draft::TestPatternModeOff, 0 },
++				{ controls::draft::TestPatternModeColorBars, 1 },
++				/*
++				 * No corresponding test pattern mode for:
++				 * 2: "Top-Bottom Darker Color Bar"
++				 * 3: "Right-Left Darker Color Bar"
++				 * 4: "Color Bar type 4"
++				 */
++			},
++			.sensorDelays = { },
++		} },
+ 		{ "ov08d10", {
+ 			.unitCellSize = { 1120, 1120 },
+ 			.testPatternModes =  {
+-- 
+2.56.1
+

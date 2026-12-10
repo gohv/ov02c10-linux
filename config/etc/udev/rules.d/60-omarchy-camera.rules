@@ -1,0 +1,4 @@
+# Let the active desktop user use the system DMA heap, which the userland
+# webcam relay checks for libcamera software-ISP buffers. Must sort before
+# 73-seat-late.rules, where the uaccess ACL is actually applied.
+SUBSYSTEM=="dma_heap", KERNEL=="system", TAG+="uaccess"
