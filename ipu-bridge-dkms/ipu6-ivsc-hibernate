@@ -1,0 +1,191 @@
+#!/bin/bash
+
+# Cleanly tear down and reload the Intel IPU6 + IVSC + USB-LJCA camera stack
+# across S4 hibernation (and hybrid-sleep).
+#
+# Requires the patched ipu-bridge module (reattaches persistent IVSC and sensor
+# software fwnodes to freshly created mei_cl_device / ACPI sensor handles on
+# re-probe, and balances swnode refcounts on already-registered csi_dev).
+
+set -u
+
+STATE_FILE="/run/ipu6-ivsc-hibernate.state"
+LOG_TAG="ipu6-ivsc-hibernate"
+MEI_CSI_UUID="92335fcf-3203-4472-af93-7b4453ac29da"
+MEI_ACE_UUID="5db76cf6-0a68-4ed6-9b78-0361635e2447"
+
+log() {
+  logger -t "$LOG_TAG" -- "$*" 2>/dev/null || true
+}
+
+unload_stack() {
+  if [[ ! -d /sys/module/intel_ipu6 && ! -d /sys/module/mei_vsc && ! -d /sys/module/spi_ljca ]]; then
+    return 0
+  fi
+
+  # Use rmmod (NOT modprobe -r) so ipu_bridge is NEVER unloaded: its persistent
+  # software_nodes in sysfs reference data in ipu_bridge's .rodata.
+  if [[ -d /sys/module/intel_ipu6_isys ]]; then
+    if ! rmmod intel_ipu6_isys 2>/dev/null; then
+      log "intel_ipu6_isys is busy; skipping pre-hibernate unload"
+      return 0
+    fi
+  fi
+
+  if [[ -d /sys/module/intel_ipu6 ]]; then
+    if ! rmmod intel_ipu6 2>/dev/null; then
+      log "intel_ipu6 is busy; restoring intel_ipu6_isys and skipping"
+      modprobe intel_ipu6_isys 2>/dev/null || true
+      return 0
+    fi
+  fi
+
+  # Tear down IVSC clients, MEI VSC, VSC SPI transport, and LJCA I2C/SPI
+  # bridges. Leave gpio_ljca / usb_ljca alone (other platform drivers such as
+  # int3472-discrete may hold a GPIO on gpio_ljca), and leave ipu_bridge loaded.
+  local mod
+  for mod in ivsc_csi ivsc_ace mei_vsc mei_vsc_hw i2c_ljca spi_ljca; do
+    if [[ -d "/sys/module/$mod" ]]; then
+      rmmod "$mod" 2>/dev/null || log "warning: failed to unload $mod"
+    fi
+  done
+
+  : > "$STATE_FILE"
+  log "unloaded IPU6/IVSC/LJCA camera stack before hibernation"
+}
+
+reload_stack() {
+  shopt -s nullglob
+
+  log "reloading IVSC and LJCA stack after hibernation"
+  local mod
+  # Start LJCA SPI + MEI VSC first so IVSC downloads its firmware (~11 s)
+  # and registers the MEI CSI/ACE client devices.
+  for mod in usb_ljca gpio_ljca spi_ljca mei_vsc_hw mei_vsc; do
+    modprobe "$mod" 2>/dev/null || true
+  done
+
+  # Wait until the MEI CSI/ACE client devices exist in sysfs (device_add()
+  # finished and added them to intel_vsc's child list so ipu_bridge can find
+  # them).
+  local deadline=$((SECONDS + 35))
+  local csi_dev="" ace_dev=""
+  local csi_path="/sys/bus/mei/devices/intel_vsc-$MEI_CSI_UUID"
+  local ace_path="/sys/bus/mei/devices/intel_vsc-$MEI_ACE_UUID"
+  while (( SECONDS < deadline )); do
+    if [[ -e "$csi_path" && -e "$ace_path" ]]; then
+      csi_dev="intel_vsc-$MEI_CSI_UUID"
+      ace_dev="intel_vsc-$MEI_ACE_UUID"
+      break
+    fi
+    sleep 0.5
+  done
+
+  if [[ -z "$csi_dev" ]]; then
+    log "warning: timed out waiting for IVSC MEI client devices"
+  else
+    # Brief settle so device_add() has completed child-list insertion.
+    sleep 0.5
+  fi
+
+  # Load intel_ipu6 now: calls ipu_bridge_init() to reattach BOTH the sensor
+  # fwnode (OVTI02C1-4) and the IVSC fwnode (INTC10CF-4) to the registered
+  # MEI CSI device, and authenticates IPU6 firmware cleanly with CSE.
+  modprobe intel_ipu6 2>/dev/null || log "warning: failed to load intel_ipu6"
+  modprobe intel_ipu6_isys 2>/dev/null || true
+
+  # Load IVSC CSI/ACE drivers and explicitly bind if udev already probed them
+  # before intel_ipu6 reattached the fwnode.
+  modprobe ivsc_csi 2>/dev/null || true
+  modprobe ivsc_ace 2>/dev/null || true
+
+  if [[ -n "$csi_dev" && ! -L "/sys/bus/mei/devices/$csi_dev/driver" ]]; then
+    printf '%s' "$csi_dev" > /sys/bus/mei/drivers/ivsc_csi/bind 2>/dev/null || true
+  fi
+  if [[ -n "$ace_dev" && ! -L "/sys/bus/mei/devices/$ace_dev/driver" ]]; then
+    printf '%s' "$ace_dev" > /sys/bus/mei/drivers/ivsc_ace/bind 2>/dev/null || true
+  fi
+
+  # Wait for IVSC CSI and ACE to bind and finish switching camera to host.
+  deadline=$((SECONDS + 10))
+  local csi_ready=0 ace_ready=0
+  while (( SECONDS < deadline )); do
+    [[ -n "$csi_dev" && -L "/sys/bus/mei/devices/$csi_dev/driver" ]] && csi_ready=1 || csi_ready=0
+    [[ -n "$ace_dev" && -L "/sys/bus/mei/devices/$ace_dev/driver" ]] && ace_ready=1 || ace_ready=0
+    if (( csi_ready && ace_ready )); then
+      break
+    fi
+    sleep 0.5
+  done
+
+  if (( csi_ready && ace_ready )); then
+    log "IVSC CSI and ACE bound; waiting for ACE host-ownership switch"
+    sleep 1
+  else
+    log "warning: IVSC bind incomplete (csi=$csi_ready ace=$ace_ready)"
+  fi
+
+  # Load i2c_ljca now that IVSC owns-to-host and sensor fwnode is reattached;
+  # also re-probe any unbound LJCA I2C sensor device (e.g. if udev pre-loaded
+  # i2c_ljca before IVSC switched camera ownership to host).
+  modprobe i2c_ljca 2>/dev/null || true
+  local attempt dev devname sd found_sensor
+  for attempt in 1 2 3; do
+    sleep 0.5
+    found_sensor=0
+    for sd in /sys/class/video4linux/v4l-subdev*/name; do
+      if [[ "$(cat "$sd" 2>/dev/null)" =~ [0-9]+-[0-9a-f]{4} ]]; then
+        found_sensor=1
+        break
+      fi
+    done
+    (( found_sensor )) && break
+
+    for dev in /sys/bus/auxiliary/devices/usb_ljca.ljca-i2c.*/i2c-*/i2c-*; do
+      [[ -d "$dev" && ! -L "$dev/driver" ]] || continue
+      devname=$(basename "$dev")
+      printf '%s' "$devname" > /sys/bus/i2c/drivers_probe 2>/dev/null || true
+    done
+    sleep 0.5
+  done
+
+  # Wait briefly for V4L2 async subdev registration and log final state.
+  local subdevs=""
+  deadline=$((SECONDS + 10))
+  while (( SECONDS < deadline )); do
+    subdevs=""
+    for sd in /sys/class/video4linux/v4l-subdev*/name; do
+      subdevs+="$(basename "$(dirname "$sd")")=$(cat "$sd" 2>/dev/null) "
+    done
+    if [[ "$subdevs" == *"Intel IVSC CSI"* && "$subdevs" =~ [0-9]+-[0-9a-f]{4} ]]; then
+      break
+    fi
+    sleep 0.5
+  done
+
+  log "post-hibernate camera subdevs: ${subdevs:-none}"
+}
+
+case "${1:-}" in
+  pre)
+    sleep_action="${SYSTEMD_SLEEP_ACTION:-${2:-}}"
+    case "$sleep_action" in
+      hibernate|hybrid-sleep)
+        unload_stack
+        ;;
+    esac
+    ;;
+  post)
+    if [[ -f "$STATE_FILE" ]]; then
+      rm -f "$STATE_FILE"
+      # Run asynchronously via systemd-run: user.slice stays frozen until all
+      # system-sleep hooks return, and IVSC firmware boot takes ~11 s.
+      systemd-run --quiet --no-block --collect \
+        --description="Reload Intel IPU6/IVSC/LJCA camera stack after hibernation" \
+        "$0" --resume
+    fi
+    ;;
+  --resume)
+    reload_stack
+    ;;
+esac

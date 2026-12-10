@@ -2,11 +2,12 @@
 # Uninstaller / rollback helper for ov02c10-linux on Arch Linux / Omarchy.
 #
 # Usage:
-#   ./uninstall.sh [--driver] [--libcamera] [--config] [--all]
+#   ./uninstall.sh [--driver] [--hibernate] [--libcamera] [--config] [--all]
 
 set -euo pipefail
 
 DO_DRIVER=0
+DO_HIBERNATE=0
 DO_LIBCAMERA=0
 DO_CONFIG=0
 
@@ -16,6 +17,7 @@ Usage: ./uninstall.sh [options]
 
 Specify at least one component to remove/revert:
   --driver     Remove ov02c10-dkms (reverts to stock in-tree kernel ov02c10 after reboot)
+  --hibernate  Remove ipu-bridge-dkms and systemd S4 hibernation recovery hook
   --libcamera  Restore stock Arch extra/libcamera packages
   --config     Disable Omarchy relay units and remove installed config files
   --all        Revert all of the above
@@ -26,15 +28,16 @@ EOF
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --driver)    DO_DRIVER=1; shift ;;
+    --hibernate) DO_HIBERNATE=1; shift ;;
     --libcamera) DO_LIBCAMERA=1; shift ;;
     --config)    DO_CONFIG=1; shift ;;
-    --all)       DO_DRIVER=1; DO_LIBCAMERA=1; DO_CONFIG=1; shift ;;
+    --all)       DO_DRIVER=1; DO_HIBERNATE=1; DO_LIBCAMERA=1; DO_CONFIG=1; shift ;;
     -h|--help)   usage; exit 0 ;;
     *)           echo "Unknown option: $1" >&2; usage >&2; exit 2 ;;
   esac
 done
 
-if (( DO_DRIVER == 0 && DO_LIBCAMERA == 0 && DO_CONFIG == 0 )); then
+if (( DO_DRIVER == 0 && DO_HIBERNATE == 0 && DO_LIBCAMERA == 0 && DO_CONFIG == 0 )); then
   usage >&2
   exit 2
 fi
@@ -53,6 +56,24 @@ if (( DO_DRIVER == 1 )); then
     sudo rm -rf /usr/src/ov02c10-0.1
   else
     echo "  ov02c10-dkms is not installed."
+  fi
+fi
+
+if (( DO_HIBERNATE == 1 )); then
+  echo "=== Removing ipu-bridge-dkms and S4 hibernation hook ==="
+  if pacman -Qi ipu-bridge-dkms >/dev/null 2>&1; then
+    sudo pacman -Rns ipu-bridge-dkms
+  else
+    if dkms status ipu-bridge/0.1 2>/dev/null | grep -q ipu-bridge; then
+      sudo dkms remove ipu-bridge/0.1 --all
+      sudo rm -rf /usr/src/ipu-bridge-0.1
+    fi
+    if [[ -e /usr/lib/systemd/system-sleep/ipu6-ivsc-hibernate ]]; then
+      sudo rm -f /usr/lib/systemd/system-sleep/ipu6-ivsc-hibernate
+      echo "  Removed /usr/lib/systemd/system-sleep/ipu6-ivsc-hibernate"
+    else
+      echo "  ipu-bridge-dkms is not installed."
+    fi
   fi
 fi
 
@@ -88,6 +109,6 @@ fi
 
 echo ""
 echo "=== Rollback complete ==="
-if (( DO_DRIVER == 1 )); then
-  echo "Reboot to reload the stock in-tree ov02c10 kernel module."
+if (( DO_DRIVER == 1 || DO_HIBERNATE == 1 )); then
+  echo "Reboot to reload the stock in-tree kernel module(s)."
 fi

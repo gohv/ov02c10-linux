@@ -1,0 +1,309 @@
+From: Georgi Hristov <16693399+gohv@users.noreply.github.com>
+Subject: [PATCH] media: pci: intel: ipu-bridge: Reattach IVSC and sensor fwnodes on re-probe
+
+When an IVSC-connected camera pipeline undergoes S4 hibernation or a
+USB-LJCA/MEI teardown and re-probe, three bugs break recovery:
+
+1. ipu_bridge_connect_sensor() assigns primary->secondary = fwnode
+   directly without taking an attachment reference or notifying an
+   already-registered I2C client. When i2c_unregister_device() later
+   calls device_remove_software_node(), it drops both the
+   software_node_notify() reference and an attachment reference and
+   clears primary->secondary, leaking a refcount decrement per cycle
+   until the sensor software node is prematurely freed (use-after-free
+   on the second teardown/re-probe cycle).
+2. ipu_bridge_instantiate_ivsc() attaches the IVSC software node to an
+   already-registered mei_cl_device via set_secondary_fwnode() without
+   taking a matching fwnode reference; when device_del() runs
+   software_node_notify_remove(), swnode_put() drops an unbalanced ref.
+3. Because primary->secondary is cleared on I2C teardown and the new
+   mei_cl_device starts with dev->fwnode == NULL, subsequent
+   ipu_bridge_init() calls return 0 on the already-initialized fast path
+   without reattaching either persistent software node, causing
+   "mei-csi probed without device fwnode!" (-ENXIO).
+
+Balance software-node references for both sensor and IVSC devices
+(using device_add_software_node() when the I2C client is already
+registered and taking the matching attachment reference when it arrives
+later), and walk the persistent IPU software-node graph on the fast path
+to reattach both sensor and IVSC software nodes whenever they are
+missing (matching HIDs from the software-node names rather than ACPI
+_DEP, which mei_ace clears at boot).
+
+Signed-off-by: Georgi Hristov <16693399+gohv@users.noreply.github.com>
+---
+--- a/drivers/media/pci/intel/ipu-bridge.c
++++ b/drivers/media/pci/intel/ipu-bridge.c
+@@ -772,6 +772,56 @@
+ }
+ EXPORT_SYMBOL_NS_GPL(ipu_bridge_instantiate_vcm, "INTEL_IPU_BRIDGE");
+ 
++static int ipu_bridge_attach_sensor_fwnode(struct acpi_device *adev,
++					   struct fwnode_handle *fwnode)
++{
++	struct fwnode_handle *primary = acpi_fwnode_handle(adev);
++	struct i2c_client *client;
++	int ret = 0;
++
++	if (!primary)
++		return -ENODEV;
++
++	/*
++	 * i2c_unregister_device() calls device_remove_software_node(), which
++	 * drops both the software_node_notify() reference and an attachment
++	 * reference, and clears primary->secondary. Keep the software_node
++	 * refcount balanced whether the I2C client is already registered or
++	 * enumerated later.
++	 */
++	client = i2c_find_device_by_fwnode(primary);
++	if (client) {
++		ret = device_add_software_node(&client->dev,
++					       to_software_node(fwnode));
++		put_device(&client->dev);
++	} else {
++		fwnode_handle_get(fwnode);
++		fwnode->secondary = ERR_PTR(-ENODEV);
++		primary->secondary = fwnode;
++	}
++
++	return ret;
++}
++
++static void ipu_bridge_detach_sensor_fwnode(struct acpi_device *adev,
++					    struct fwnode_handle *fwnode)
++{
++	struct fwnode_handle *primary = acpi_fwnode_handle(adev);
++	struct i2c_client *client;
++
++	if (!primary || !fwnode || primary->secondary != fwnode)
++		return;
++
++	client = i2c_find_device_by_fwnode(primary);
++	if (client) {
++		device_remove_software_node(&client->dev);
++		put_device(&client->dev);
++	} else {
++		primary->secondary = NULL;
++		fwnode_handle_put(fwnode);
++	}
++}
++
+ static int ipu_bridge_instantiate_ivsc(struct ipu_sensor *sensor)
+ {
+ 	struct fwnode_handle *fwnode;
+@@ -783,6 +833,12 @@
+ 	if (!fwnode)
+ 		return -ENODEV;
+ 
++	/*
++	 * sensor->csi_dev is already registered, so device_del() will call
++	 * software_node_notify_remove() -> swnode_put() when it is removed.
++	 * Take a matching reference to prevent refcount underflow.
++	 */
++	fwnode_handle_get(fwnode);
+ 	set_secondary_fwnode(sensor->csi_dev, fwnode);
+ 
+ 	return 0;
+@@ -790,11 +846,14 @@
+ 
+ static void ipu_bridge_unregister_sensors(struct ipu_bridge *bridge)
+ {
++	struct fwnode_handle *fwnode;
+ 	struct ipu_sensor *sensor;
+ 	unsigned int i;
+ 
+ 	for (i = 0; i < bridge->n_sensors; i++) {
+ 		sensor = &bridge->sensors[i];
++		fwnode = software_node_fwnode(&sensor->swnodes[SWNODE_SENSOR_HID]);
++		ipu_bridge_detach_sensor_fwnode(sensor->adev, fwnode);
+ 		software_node_unregister_node_group(sensor->group);
+ 		acpi_dev_put(sensor->adev);
+ 		put_device(sensor->csi_dev);
+@@ -805,7 +864,7 @@
+ static int ipu_bridge_connect_sensor(const struct ipu_sensor_config *cfg,
+ 				     struct ipu_bridge *bridge)
+ {
+-	struct fwnode_handle *fwnode, *primary;
++	struct fwnode_handle *fwnode;
+ 	struct ipu_sensor *sensor;
+ 	struct acpi_device *adev = NULL;
+ 	int ret;
+@@ -849,12 +908,13 @@
+ 
+ 		sensor->adev = ACPI_PTR(acpi_dev_get(adev));
+ 
+-		primary = acpi_fwnode_handle(adev);
+-		primary->secondary = fwnode;
++		ret = ipu_bridge_attach_sensor_fwnode(adev, fwnode);
++		if (ret)
++			goto err_put_sensor_adev;
+ 
+ 		ret = ipu_bridge_instantiate_ivsc(sensor);
+ 		if (ret)
+-			goto err_free_swnodes;
++			goto err_detach_sensor_fwnode;
+ 
+ 		dev_info(bridge->dev, "Found supported sensor %s\n",
+ 			 acpi_dev_name(adev));
+@@ -864,6 +924,10 @@
+ 
+ 	return 0;
+ 
++err_detach_sensor_fwnode:
++	ipu_bridge_detach_sensor_fwnode(adev, fwnode);
++err_put_sensor_adev:
++	acpi_dev_put(sensor->adev);
+ err_free_swnodes:
+ 	software_node_unregister_node_group(sensor->group);
+ err_put_ivsc:
+@@ -942,6 +1006,138 @@
+ 	return ipu_bridge_check_fwnode_graph(fwnode->secondary);
+ }
+ 
++static bool ipu_bridge_extract_hid(const char *swnode_name, char *hid,
++				   size_t size)
++{
++	const char *dash;
++	size_t len;
++
++	if (!swnode_name)
++		return false;
++
++	dash = strchr(swnode_name, '-');
++	if (!dash)
++		return false;
++
++	len = dash - swnode_name;
++	if (!len || len >= size)
++		return false;
++
++	memcpy(hid, swnode_name, len);
++	hid[len] = '\0';
++
++	return true;
++}
++
++static void ipu_bridge_reattach_ivsc(struct device *dev)
++{
++	struct fwnode_handle *ipu_fwnode = dev_fwnode(dev);
++	struct fwnode_handle *ipu_swnode;
++	struct fwnode_handle *ipu_ep = NULL;
++
++	if (IS_ERR_OR_NULL(ipu_fwnode))
++		return;
++
++	ipu_swnode = is_software_node(ipu_fwnode) ?
++		     ipu_fwnode : ipu_fwnode->secondary;
++	if (IS_ERR_OR_NULL(ipu_swnode) || !is_software_node(ipu_swnode))
++		return;
++
++	while ((ipu_ep = fwnode_graph_get_next_endpoint(ipu_swnode, ipu_ep))) {
++		struct fwnode_handle *remote, *ivsc_ep, *sensor_fwnode;
++		const char *remote_name, *sensor_name;
++		struct acpi_device *ivsc_adev, *sensor_adev;
++		char ivsc_hid[ACPI_ID_LEN], sensor_hid[ACPI_ID_LEN];
++
++		remote = fwnode_graph_get_remote_port_parent(ipu_ep);
++		if (!remote)
++			continue;
++
++		if (!is_software_node(remote))
++			goto put_remote;
++
++		ivsc_ep = fwnode_graph_get_endpoint_by_id(remote, 0, 0,
++							  FWNODE_GRAPH_DEVICE_DISABLED);
++		if (!ivsc_ep)
++			goto put_remote;
++
++		sensor_fwnode = fwnode_graph_get_remote_port_parent(ivsc_ep);
++		fwnode_handle_put(ivsc_ep);
++		if (!sensor_fwnode || sensor_fwnode == ipu_swnode ||
++		    !is_software_node(sensor_fwnode))
++			goto put_sensor;
++
++		remote_name = fwnode_get_name(remote);
++		sensor_name = fwnode_get_name(sensor_fwnode);
++		if (!ipu_bridge_extract_hid(remote_name, ivsc_hid,
++					    sizeof(ivsc_hid)) ||
++		    !ipu_bridge_extract_hid(sensor_name, sensor_hid,
++					    sizeof(sensor_hid)))
++			goto put_sensor;
++
++		/*
++		 * Do not use ipu_bridge_get_ivsc_acpi_dev() here: mei_ace
++		 * calls acpi_dev_clear_dependencies() at boot, removing the
++		 * _DEP entry that for_each_acpi_consumer_dev() relies on.
++		 */
++		for_each_acpi_dev_match(sensor_adev, sensor_hid, NULL, -1) {
++			struct fwnode_handle *primary;
++
++			if (!ACPI_PTR(sensor_adev->status.enabled))
++				continue;
++
++			primary = acpi_fwnode_handle(sensor_adev);
++			if (!primary)
++				continue;
++
++			if (primary->secondary == sensor_fwnode) {
++				acpi_dev_put(sensor_adev);
++				break;
++			}
++
++			if (IS_ERR_OR_NULL(primary->secondary)) {
++				if (!ipu_bridge_attach_sensor_fwnode(sensor_adev,
++								     sensor_fwnode))
++					dev_info(dev,
++						 "Reattached sensor fwnode %s to %s\n",
++						 sensor_name,
++						 acpi_dev_name(sensor_adev));
++				acpi_dev_put(sensor_adev);
++				break;
++			}
++		}
++
++		for_each_acpi_dev_match(ivsc_adev, ivsc_hid, NULL, -1) {
++			struct device *csi_dev;
++
++			csi_dev = ipu_bridge_get_ivsc_csi_dev(ivsc_adev);
++			if (csi_dev) {
++				if (dev_fwnode(csi_dev) == remote) {
++					put_device(csi_dev);
++					acpi_dev_put(ivsc_adev);
++					break;
++				}
++				if (!dev_fwnode(csi_dev)) {
++					fwnode_handle_get(remote);
++					set_secondary_fwnode(csi_dev, remote);
++					dev_info(dev,
++						 "Reattached IVSC fwnode %s to %s\n",
++						 remote_name,
++						 dev_name(csi_dev));
++					put_device(csi_dev);
++					acpi_dev_put(ivsc_adev);
++					break;
++				}
++				put_device(csi_dev);
++			}
++		}
++put_sensor:
++		fwnode_handle_put(sensor_fwnode);
++put_remote:
++		fwnode_handle_put(remote);
++	}
++}
++
+ static DEFINE_MUTEX(ipu_bridge_mutex);
+ 
+ int ipu_bridge_init(struct device *dev,
+@@ -954,8 +1150,10 @@
+ 
+ 	guard(mutex)(&ipu_bridge_mutex);
+ 
+-	if (!ipu_bridge_check_fwnode_graph(dev_fwnode(dev)))
++	if (!ipu_bridge_check_fwnode_graph(dev_fwnode(dev))) {
++		ipu_bridge_reattach_ivsc(dev);
+ 		return 0;
++	}
+ 
+ 	if (!ipu_bridge_ivsc_is_ready())
+ 		return dev_err_probe(dev, -EPROBE_DEFER,

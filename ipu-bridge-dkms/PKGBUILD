@@ -1,0 +1,32 @@
+# Maintainer: Georgi Hristov <16693399+gohv@users.noreply.github.com>
+
+pkgname=ipu-bridge-dkms
+pkgver=0.1
+pkgrel=1
+pkgdesc="Intel IPU bridge driver with IVSC/sensor fwnode reattachment and S4 hibernation recovery hook (DKMS, Linux 7.3.x)"
+arch=('any')
+url="https://github.com/gohv/ov02c10-linux"
+license=('GPL-2.0-only')
+depends=('dkms' 'systemd')
+source=(
+  'ipu-bridge.c'
+  'Makefile'
+  'dkms.conf'
+  'ipu6-ivsc-hibernate'
+)
+sha512sums=(
+  'bbd5b9af39551fc4792c896a942898b2c5cba204ff75f66b5335bff77864f673dc05ab612fd8c7405252243601e3e73879e791819498a463525be842e7a45fe6'
+  '97a235d13a3e7a40215f323aabbe74ce99033e00edd5de6dbce4b3feb1a0b80c1053670fee890d361d2db7421fdb4f16b342aaedc91508bebe870297d434489a'
+  '8b97561f3e0becb17b13de5826902b68eb06ff9f0c03f711b9919e2efe811b786783c76589bb16340afcf45e792645336e894fbd5f09d61e1b25d36a9e2be34f'
+  'ce224ccefb5f45f762921b899bc71266aa9a55b444fae194d1a9fc707cd811f6d929cc31e3aeed75fa73f6af8f31f969f8b78b9a0df1a41b0b698ab11f7e4cce'
+)
+
+package() {
+  local dkms_dir="$pkgdir/usr/src/ipu-bridge-$pkgver"
+  install -dm755 "$dkms_dir"
+  install -m644 "$srcdir/ipu-bridge.c" "$dkms_dir/ipu-bridge.c"
+  install -m644 "$srcdir/Makefile" "$dkms_dir/Makefile"
+  install -m644 "$srcdir/dkms.conf" "$dkms_dir/dkms.conf"
+  install -Dm755 "$srcdir/ipu6-ivsc-hibernate" \
+    "$pkgdir/usr/lib/systemd/system-sleep/ipu6-ivsc-hibernate"
+}

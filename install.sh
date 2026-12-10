@@ -2,7 +2,7 @@
 # Installer for the OmniVision OV02C10 Linux camera stack on Arch Linux / Omarchy.
 #
 # Usage:
-#   ./install.sh [--all] [--driver] [--libcamera] [--config] [--force-omarchy] [--noconfirm]
+#   ./install.sh [--all] [--driver] [--hibernate] [--libcamera] [--config] [--force-omarchy] [--noconfirm]
 #
 # Defaults to --all if no component flag is passed.
 
@@ -10,6 +10,8 @@ set -euo pipefail
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DO_DRIVER=0
+DO_HIBERNATE=0
+DO_HIBERNATE_AUTO=0
 DO_LIBCAMERA=0
 DO_CONFIG=0
 FORCE_OMARCHY=0
@@ -20,8 +22,9 @@ usage() {
 Usage: ./install.sh [options]
 
 Components (defaults to all if none specified):
-  --all            Install ov02c10-dkms, patched libcamera 0.7.2, and configs
+  --all            Install ov02c10-dkms, patched libcamera 0.7.2, configs, and (on Intel IVSC) ipu-bridge-dkms
   --driver         Build and install ov02c10-dkms kernel driver package
+  --hibernate      Build and install ipu-bridge-dkms + systemd S4 hibernation recovery hook (Intel IPU6 + IVSC)
   --libcamera      Build and install patched libcamera 0.7.2-4.1 packages
   --config         Install tuning, udev/modprobe/WirePlumber, and Omarchy relay configs
 
@@ -34,8 +37,9 @@ EOF
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --all)           DO_DRIVER=1; DO_LIBCAMERA=1; DO_CONFIG=1; shift ;;
+    --all)           DO_DRIVER=1; DO_HIBERNATE_AUTO=1; DO_LIBCAMERA=1; DO_CONFIG=1; shift ;;
     --driver)        DO_DRIVER=1; shift ;;
+    --hibernate)     DO_HIBERNATE=1; shift ;;
     --libcamera)     DO_LIBCAMERA=1; shift ;;
     --config)        DO_CONFIG=1; shift ;;
     --force-omarchy) FORCE_OMARCHY=1; shift ;;
@@ -45,8 +49,9 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-if (( DO_DRIVER == 0 && DO_LIBCAMERA == 0 && DO_CONFIG == 0 )); then
+if (( DO_DRIVER == 0 && DO_HIBERNATE == 0 && DO_HIBERNATE_AUTO == 0 && DO_LIBCAMERA == 0 && DO_CONFIG == 0 )); then
   DO_DRIVER=1
+  DO_HIBERNATE_AUTO=1
   DO_LIBCAMERA=1
   DO_CONFIG=1
 fi
@@ -108,9 +113,14 @@ detect_camera_name() {
   return 1
 }
 
+has_intel_ivsc() {
+  [[ -d /sys/bus/platform/devices/intel_vsc || -d /sys/module/mei_vsc ]] \
+    || grep -ql '^INTC10CF' /sys/bus/acpi/devices/*/hid 2>/dev/null
+}
+
 install_driver() {
   echo ""
-  echo "=== [1/3] Building and installing ov02c10-dkms ==="
+  echo "=== Building and installing ov02c10-dkms ==="
   local krel
   krel="$(uname -r)"
   if [[ ! -d "/lib/modules/${krel}/build" ]]; then
@@ -135,9 +145,41 @@ install_driver() {
   dkms status ov02c10 || true
 }
 
+install_hibernate() {
+  echo ""
+  echo "=== Building and installing ipu-bridge-dkms (S4 hibernation recovery) ==="
+  local krel
+  krel="$(uname -r)"
+  if [[ ! -d "/lib/modules/${krel}/build" ]]; then
+    echo "ERROR: Kernel headers not found at /lib/modules/${krel}/build." >&2
+    echo "       Install the headers package for your running kernel (e.g. linux-headers) and re-run." >&2
+    exit 1
+  fi
+
+  # Clean up any prior manual (non-pacman) ipu-bridge/0.1 DKMS tree or sleep hook.
+  if [[ -d /usr/src/ipu-bridge-0.1 ]] && ! pacman -Qo /usr/src/ipu-bridge-0.1 >/dev/null 2>&1; then
+    echo "  Found untracked manual /usr/src/ipu-bridge-0.1; removing before pacman-managed install..."
+    sudo dkms remove ipu-bridge/0.1 --all || true
+    sudo rm -rf /usr/src/ipu-bridge-0.1
+  fi
+  if [[ -e /usr/lib/systemd/system-sleep/ipu6-ivsc-hibernate ]] \
+     && ! pacman -Qo /usr/lib/systemd/system-sleep/ipu6-ivsc-hibernate >/dev/null 2>&1; then
+    echo "  Found untracked /usr/lib/systemd/system-sleep/ipu6-ivsc-hibernate; removing before pacman-managed install..."
+    sudo rm -f /usr/lib/systemd/system-sleep/ipu6-ivsc-hibernate
+  fi
+
+  (
+    cd "$REPO_DIR/ipu-bridge-dkms"
+    makepkg "${MAKEPKG_FLAGS[@]}"
+  )
+
+  echo "  ipu-bridge-dkms installed. Current DKMS status:"
+  dkms status ipu-bridge || true
+}
+
 install_libcamera() {
   echo ""
-  echo "=== [2/3] Building and installing patched libcamera 0.7.2-4.1 ==="
+  echo "=== Building and installing patched libcamera 0.7.2-4.1 ==="
   local cur_ver
   cur_ver="$(pacman -Q libcamera 2>/dev/null | awk '{print $2}' || true)"
   if [[ -n "$cur_ver" && "$cur_ver" != 0.7.2* ]]; then
@@ -153,7 +195,7 @@ install_libcamera() {
 
 install_config() {
   echo ""
-  echo "=== [3/3] Installing camera configs ==="
+  echo "=== Installing camera configs ==="
   local xdg_cfg="${XDG_CONFIG_HOME:-$HOME/.config}"
   local has_omarchy=0
   if [[ -x /usr/share/omarchy/bin/omarchy-camera-relay ]] || (( FORCE_OMARCHY == 1 )); then
@@ -232,16 +274,32 @@ PY
   fi
 }
 
+if (( DO_HIBERNATE == 0 && DO_HIBERNATE_AUTO == 1 )); then
+  if has_intel_ivsc; then
+    DO_HIBERNATE=1
+  else
+    echo "NOTE: Intel IVSC not detected; skipping ipu-bridge-dkms S4 hibernation fix."
+    echo "      Pass --hibernate explicitly if this machine uses Intel IPU6 + IVSC + USB-LJCA."
+  fi
+fi
+
 (( DO_DRIVER == 1 )) && install_driver
+(( DO_HIBERNATE == 1 )) && install_hibernate
 (( DO_LIBCAMERA == 1 )) && install_libcamera
 (( DO_CONFIG == 1 )) && install_config
 
 echo ""
 echo "=== Done ==="
-if (( DO_DRIVER == 1 )); then
-  echo "Reboot to load the updated ov02c10 kernel module cleanly."
+if (( DO_DRIVER == 1 || DO_HIBERNATE == 1 )); then
+  echo "Reboot to load the updated kernel module(s) cleanly."
   echo "After reboot, verify with:"
-  echo "  v4l2-ctl -d \$(grep -l '^ov02c10' /sys/class/video4linux/v4l-subdev*/name | sed 's|.*/\\(v4l-subdev[0-9]*\\)/name|/dev/\\1|') --get-subdev-selection target=crop_bounds"
+  if (( DO_DRIVER == 1 )); then
+    echo "  v4l2-ctl -d \$(grep -l '^ov02c10' /sys/class/video4linux/v4l-subdev*/name | sed 's|.*/\\(v4l-subdev[0-9]*\\)/name|/dev/\\1|') --get-subdev-selection target=crop_bounds"
+  fi
+  if (( DO_HIBERNATE == 1 )); then
+    echo "  dkms status ipu-bridge"
+    echo "  ls -la /usr/lib/systemd/system-sleep/ipu6-ivsc-hibernate"
+  fi
   echo "  $REPO_DIR/tools/camera-bench.sh regression"
 elif (( DO_LIBCAMERA == 1 )); then
   if systemctl --user is-active --quiet omarchy-camera-relay.service 2>/dev/null; then
