@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Uninstaller / rollback helper for xps13-9340-camera on Arch Linux / Omarchy.
+# Uninstaller / rollback helper for ov02c10-linux on Arch Linux / Omarchy.
 #
 # Usage:
 #   ./uninstall.sh [--driver] [--libcamera] [--config] [--all]

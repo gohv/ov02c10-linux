@@ -1,12 +1,14 @@
 # SPDX-License-Identifier: CC0-1.0
-# libcamera soft-ISP tuning for the OmniVision OV02C10 behind Intel IPU6
-# (Dell XPS 13 9340, Meteor Lake). libcamera 0.7.2 ships no ov02c10.yaml and
-# falls back to uncalibrated.yaml, which fails outright: the soft ISP only
-# starts when a tuning file exists for the sensor.
-# - BlackLevel: subtracts the sensor pedestal (removes the grey haze).
-# - Ccm: hand-tuned, NOT lab-calibrated, based on hfb0's galaxy-book-ipu6
-#   work (CC0); blue row kept neutral for the Dell module.
-# The omarchy camera relay points LIBCAMERA_IPA_CONFIG_PATH here.
+# libcamera soft-ISP tuning for the OmniVision OV02C10 (1928x1092 SGRBG10)
+# behind Intel IPU6. libcamera 0.7.2 ships no ov02c10.yaml and falls back to
+# uncalibrated.yaml, which fails outright: the soft ISP only starts when a
+# tuning file exists for the sensor.
+# - BlackLevel: subtracts the sensor pedestal (measured 0x40 +/- 1 in 10-bit
+#   raw dark frames -> 4096 in 16-bit, removes the grey haze).
+# - Ccm: hand-tuned best-effort starting matrix, NOT lab-calibrated, based on
+#   hfb0's galaxy-book-ipu6 work (CC0); blue row kept neutral.
+# Point LIBCAMERA_IPA_CONFIG_PATH at the parent `ipa/` directory (or copy to
+# /usr/share/libcamera/ipa/simple/ov02c10.yaml on non-Omarchy systems).
 %YAML 1.1
 ---
 version: 1

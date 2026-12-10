@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Installer for Dell XPS 13 9340 (OV02C10 + Intel IPU6-v4) camera stack on Arch Linux / Omarchy.
+# Installer for the OmniVision OV02C10 Linux camera stack on Arch Linux / Omarchy.
 #
 # Usage:
 #   ./install.sh [--all] [--driver] [--libcamera] [--config] [--force-omarchy] [--noconfirm]
@@ -61,11 +61,9 @@ if ! command -v makepkg >/dev/null 2>&1 || ! command -v pacman >/dev/null 2>&1; 
   exit 1
 fi
 
-PRODUCT_NAME="$(cat /sys/class/dmi/id/product_name 2>/dev/null || echo unknown)"
-if [[ "$PRODUCT_NAME" != *"XPS 13 9340"* ]]; then
-  echo "NOTE: Detected hardware '$PRODUCT_NAME' (tested on Dell XPS 13 9340)."
-  echo "      Driver and libcamera patches apply to any Linux OV02C10 system, but"
-  echo "      config/user/omarchy/camera-relay.env uses XPS 13 9340 ACPI path '\\_SB_.PC00.LNK1'."
+if ! grep -ql '^ov02c10' /sys/class/video4linux/v4l-subdev*/name 2>/dev/null; then
+  echo "NOTE: No active ov02c10 V4L2 subdev was detected right now."
+  echo "      Continuing anyway (the sensor may be suspended, powered down, or awaiting reboot)."
 fi
 
 MAKEPKG_FLAGS=(-si --needed)
@@ -95,6 +93,19 @@ backup_and_install_root() {
   fi
   sudo install -m644 "$src" "$dst"
   echo "  Installed $dst"
+}
+
+detect_camera_name() {
+  command -v cam >/dev/null 2>&1 || return 1
+  local ids
+  ids=$(cam -l 2>/dev/null | sed -n 's/^[[:space:]]*[0-9]\+:[[:space:]]*.*(\([^()]*\))[[:space:]]*$/\1/p')
+  local count
+  count=$(printf '%s\n' "$ids" | sed '/^$/d' | wc -l)
+  if (( count == 1 )); then
+    printf '%s\n' "$ids"
+    return 0
+  fi
+  return 1
 }
 
 install_driver() {
@@ -171,9 +182,31 @@ install_config() {
     backup_and_install_root \
       "$REPO_DIR/config/etc/modules-load.d/omarchy-camera.conf" \
       /etc/modules-load.d/omarchy-camera.conf
-    backup_and_install_user \
-      "$REPO_DIR/config/user/omarchy/camera-relay.env" \
-      "$xdg_cfg/omarchy/camera-relay.env"
+
+    local env_tmp
+    env_tmp="$(mktemp)"
+    cp "$REPO_DIR/config/user/omarchy/camera-relay.env" "$env_tmp"
+    local detected_cam=""
+    if detected_cam="$(detect_camera_name)"; then
+      local escaped_cam
+      escaped_cam="${detected_cam//\\/\\\\}"
+      python3 - "$env_tmp" "$escaped_cam" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+val = sys.argv[2]
+lines = p.read_text().splitlines(keepends=True)
+out = [f"CAMERA_NAME='{val}'\n" if l.startswith("CAMERA_NAME=") else l for l in lines]
+p.write_text("".join(out))
+PY
+      echo "  Auto-detected libcamera ID: $detected_cam (written as CAMERA_NAME='$escaped_cam')"
+    else
+      echo "  NOTE: Could not auto-detect a single camera ID via 'cam -l'; using template CAMERA_NAME."
+      echo "        Verify with 'cam -l' and update $xdg_cfg/omarchy/camera-relay.env if needed."
+    fi
+
+    backup_and_install_user "$env_tmp" "$xdg_cfg/omarchy/camera-relay.env"
+    rm -f "$env_tmp"
+
     backup_and_install_user \
       "$REPO_DIR/config/user/systemd/user/omarchy-camera-relay.service" \
       "$xdg_cfg/systemd/user/omarchy-camera-relay.service"

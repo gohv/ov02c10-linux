@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Measurement and verification harness for the Dell XPS 13 9340 OV02C10 camera stack.
+# Measurement and verification harness for the OmniVision OV02C10 Linux camera stack.
 #
 # Usage:
 #   tools/camera-bench.sh [--cam PATH] [--ipa-path DIR] <subcommand> [args...]
